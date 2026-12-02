@@ -11,6 +11,8 @@ dev = [
     "go-task-bin>=3.40",
     # テストで直接使う。Image.get_flattened_data は 12.1 から。
     "pillow>=12.1",
+    # 並列実行（task test の -n 4）に使う。
+    "pytest-xdist>=3.8",
     "ruff>=0.8",
 ]
 
@@ -18,10 +20,15 @@ dev = [
 package = false
 
 [tool.uv.sources]
-aviutl2-pyrrhulina = { url = "https://github.com/osakanamaki/aviutl2-pyrrhulina/releases/download/v0.2.2/aviutl2_pyrrhulina-0.2.2-py3-none-any.whl" }
+aviutl2-pyrrhulina = { url = "https://github.com/osakanamaki/aviutl2-pyrrhulina/releases/download/v0.4.0/aviutl2_pyrrhulina-0.4.0-py3-none-any.whl" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = [
+    # ピルリナの項目名の検査や読み込みの検査が省かれたら、気づけるよう失敗にする。
+    "error:効果 .* の項目名は確かめませんでした:UserWarning",
+    "error:スクリプトの読み込みの検査を省きました:UserWarning",
+]
 
 [tool.ruff]
 line-length = 110

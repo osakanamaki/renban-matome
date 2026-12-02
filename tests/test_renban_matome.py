@@ -4,7 +4,6 @@
 """
 
 import shutil
-from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -170,30 +169,16 @@ def project(
     return Project(width, 480, [host])
 
 
-def cases_project(cases: Sequence[Sequence[Effect]], *, width: int = 640) -> Project:
-    """ケースごとに土台を1フレームずつずらして置いたプロジェクト。ケース i の土台はフレーム i だけにある。
+def case(*effects: Effect) -> list[Effect]:
+    """aviutl2.render_cases() に渡す1ケース。土台とスロットの後ろに、標準描画を足す。
 
-    cases の各要素は、1つの土台に付ける効果（土台、スロット…）。標準描画は自動で足す。
-    """
-    objects = [
-        TimelineObject(0, frame, frame, [*effects, Effect("標準描画")]) for frame, effects in enumerate(cases)
-    ]
-    return Project(width, 480, objects)
-
-
-def render_cases(
-    aviutl2: AviUtl2, cases: Sequence[Sequence[Effect]], *, width: int = 640
-) -> list[Image.Image]:
-    """cases を cases_project() で並べ、AviUtl2 を1回だけ起動してまとめて描く。返す画像の i 番目がケース i。
-
-    AviUtl2 の起動が試験時間のほとんどを占めるため、1フレームで確かめられるケースはまとめて描く。
+    AviUtl2 の起動が試験時間のほとんどを占めるため、1フレームで確かめられるケースは
+    aviutl2.render_cases({ケースid: case(...)}) で、1回の起動にまとめて描く。
 
     同じ起動の中で描くので、土台が使い回す状態（数えた枚数など）はケースをまたいで残る。
     初めて描くときの動きを確かめたいケースは、ほかのケースと違う画像を使う。
     """
-    frames = list(range(len(cases)))
-    result = aviutl2.render(cases_project(cases, width=width), frames)
-    return [result.images[frame] for frame in frames]
+    return [*effects, Effect("標準描画")]
 
 
 def color_mask(image: Image.Image, color: tuple[int, int, int]) -> Image.Image:
@@ -274,19 +259,16 @@ def test_each_value_can_be_followed(aviutl2: AviUtl2) -> None:
 
     値1 はほかの試験で確かめているので、値2〜値8 を確かめる。従う値だけを 7、ほかを 0 にする。
     """
-    sources = [2, 3, 4, 5, 6, 7, 8]
-    cases = []
-    for source in sources:
+    cases = {}
+    for source in [2, 3, 4, 5, 6, 7, 8]:
         values = [0] * 8
         values[source - 1] = 7
-        cases.append((base(*values), slot(BAR, source=source)))
+        cases[f"v{source}"] = case(base(*values), slot(BAR, source=source))
 
-    images = render_cases(aviutl2, cases)
+    images = aviutl2.render_cases(cases).images
 
-    actual = {
-        f"値{source}": count_pixels(image, BAR_GREEN) for source, image in zip(sources, images, strict=True)
-    }
-    expected = {f"値{source}": bar_pixels(7) for source in sources}
+    actual = {case_id: count_pixels(image, BAR_GREEN) for case_id, image in images.items()}
+    expected = {case_id: bar_pixels(7) for case_id in cases}
     assert actual == expected
 
 
@@ -309,14 +291,14 @@ def test_hide_out_of_range(aviutl2: AviUtl2) -> None:
     cases = [("negative", -1, 0), ("beyond_count", IMAGE_COUNT, 0), ("beyond_given_count", 6, 6)]
 
     # ログにエラーがあれば、render() が失敗する（allow_log_errors を渡していない）。
-    images = render_cases(
-        aviutl2,
-        [(base(value), slot(BAR, count=count), slot(NUMBER, count=count)) for _, value, count in cases],
-    )
+    images = aviutl2.render_cases(
+        {
+            case_id: case(base(value), slot(BAR, count=count), slot(NUMBER, count=count))
+            for case_id, value, count in cases
+        }
+    ).images
 
-    drawn = [
-        case_id for (case_id, _, _), image in zip(cases, images, strict=True) if image.getbbox() is not None
-    ]
+    drawn = [case_id for case_id, image in images.items() if image.getbbox() is not None]
     assert drawn == [], "何も表示しないはずのケースで、何かが描かれた"
 
 
@@ -334,11 +316,14 @@ def test_loop(aviutl2: AviUtl2) -> None:
         ("given_minus_1", -1, 5, 4),
     ]
 
-    images = render_cases(
-        aviutl2, [(base(value), slot(BAR, outside="ループ", count=count)) for _, value, count, _ in cases]
-    )
+    images = aviutl2.render_cases(
+        {
+            case_id: case(base(value), slot(BAR, outside="ループ", count=count))
+            for case_id, value, count, _ in cases
+        }
+    ).images
 
-    actual = {case[0]: count_pixels(image, BAR_GREEN) for case, image in zip(cases, images, strict=True)}
+    actual = {case_id: count_pixels(image, BAR_GREEN) for case_id, image in images.items()}
     expected = {case_id: bar_pixels(number) for case_id, _, _, number in cases}
     assert actual == expected
 
@@ -348,11 +333,14 @@ def test_clamp(aviutl2: AviUtl2) -> None:
     # (id, 値, 枚数（0 は自動）, 表示される bar の番号)
     cases = [("negative", -1, 0, 0), ("beyond_count", 50, 0, 10), ("given_count", 8, 5, 4)]
 
-    images = render_cases(
-        aviutl2, [(base(value), slot(BAR, outside="端で止める", count=count)) for _, value, count, _ in cases]
-    )
+    images = aviutl2.render_cases(
+        {
+            case_id: case(base(value), slot(BAR, outside="端で止める", count=count))
+            for case_id, value, count, _ in cases
+        }
+    ).images
 
-    actual = {case[0]: count_pixels(image, BAR_GREEN) for case, image in zip(cases, images, strict=True)}
+    actual = {case_id: count_pixels(image, BAR_GREEN) for case_id, image in images.items()}
     expected = {case_id: bar_pixels(number) for case_id, _, _, number in cases}
     assert actual == expected
 
@@ -363,18 +351,19 @@ def test_given_count_beyond_files(aviutl2: AviUtl2) -> None:
     存在しない画像を読み込まないので、ログにエラーも出ない。
     """
     # 枚数 20 で値 19 は、ループでも端で止めるでも 19 番（bar_019.png、存在しない）になる。
-    outsides = ["ループ", "端で止める"]
+    outsides = {"loop": "ループ", "clamp": "端で止める"}
 
     # ログにエラーがあれば、render() が失敗する（allow_log_errors を渡していない）。
-    images = render_cases(
-        aviutl2,
-        [
-            (base(19), slot(BAR, outside=outside, count=20), slot(NUMBER, outside=outside, count=20))
-            for outside in outsides
-        ],
-    )
+    images = aviutl2.render_cases(
+        {
+            case_id: case(
+                base(19), slot(BAR, outside=outside, count=20), slot(NUMBER, outside=outside, count=20)
+            )
+            for case_id, outside in outsides.items()
+        }
+    ).images
 
-    drawn = [outside for outside, image in zip(outsides, images, strict=True) if image.getbbox() is not None]
+    drawn = [case_id for case_id, image in images.items() if image.getbbox() is not None]
     assert drawn == [], "何も表示しないはずのケースで、何かが描かれた"
 
 
@@ -393,19 +382,19 @@ def test_auto_count_boundary(aviutl2: AviUtl2, tmp_path: Path) -> None:
     連番はケースごとに別のフォルダに作るので、数えた枚数の使い回しは効かず、どれも初めて数える。
     """
     image_counts = [1, 2, 3, 4, 5, 8, 9, 11]
-    first_images = [
-        make_sequence(tmp_path / f"seq{image_count}", image_count) for image_count in image_counts
-    ]
+    cases = {}
+    for image_count in image_counts:
+        first_image = make_sequence(tmp_path / f"seq{image_count}", image_count)
+        cases[f"n{image_count}"] = case(base(50), slot(first_image, outside="端で止める"))
 
-    images = render_cases(
-        aviutl2, [(base(50), slot(first_image, outside="端で止める")) for first_image in first_images]
-    )
+    images = aviutl2.render_cases(cases).images
 
-    actual = {f"{n}枚": count_pixels(image, BAR_GREEN) for n, image in zip(image_counts, images, strict=True)}
-    expected = {f"{n}枚": bar_pixels(n - 1) for n in image_counts}
+    actual = {case_id: count_pixels(image, BAR_GREEN) for case_id, image in images.items()}
+    expected = {f"n{n}": bar_pixels(n - 1) for n in image_counts}
     assert actual == expected
     # bar_000 は緑が無いので、1 枚のときも何かが描かれていることを別に確かめる。
-    assert all(image.getbbox() is not None for image in images)
+    nothing_drawn = [case_id for case_id, image in images.items() if image.getbbox() is None]
+    assert nothing_drawn == []
 
 
 def test_auto_count_reused_across_frames(aviutl2: AviUtl2, tmp_path: Path) -> None:
@@ -467,13 +456,14 @@ def test_formula(aviutl2: AviUtl2) -> None:
         ("float_error", (100,), "値1 * 0.29 - 20", 9),
     ]
 
-    images = render_cases(
-        aviutl2, [(base(*values), formula_slot(BAR, formula)) for _, values, formula, _ in cases]
-    )
+    images = aviutl2.render_cases(
+        {case_id: case(base(*values), formula_slot(BAR, formula)) for case_id, values, formula, _ in cases}
+    ).images
 
     actual = {}
     expected = {}
-    for (case_id, _, _, number), image in zip(cases, images, strict=True):
+    for case_id, _, _, number in cases:
+        image = images[case_id]
         if number is None:
             actual[case_id] = image.getbbox()
             expected[case_id] = None
@@ -512,26 +502,20 @@ def test_formula_rejected(aviutl2: AviUtl2) -> None:
 
     「案内の表示」が「表示しない」なら何も出ず、「常に」なら案内だけが出る。
     """
-    case_ids = list(REJECTED_FORMULAS)
-    formulas = list(REJECTED_FORMULAS.values())
-    hidden_cases = [(base(1, guide="表示しない"), formula_slot(BAR, formula)) for formula in formulas]
-    guided_cases = [(base(1, guide="常に"), formula_slot(BAR, formula)) for formula in formulas]
+    cases = {}
+    for case_id, formula in REJECTED_FORMULAS.items():
+        cases[f"hidden_{case_id}"] = case(base(1, guide="表示しない"), formula_slot(BAR, formula))
+        cases[f"guided_{case_id}"] = case(base(1, guide="常に"), formula_slot(BAR, formula))
 
-    # 計算式を実行してしまい、スクリプトエラーになれば、render() が失敗する（ログの script exception）。
-    images = render_cases(aviutl2, hidden_cases + guided_cases)
-    hidden_images = images[: len(case_ids)]
-    guided_images = images[len(case_ids) :]
+    # 計算式を実行してしまい、スクリプトエラーになれば、描画が失敗する（ログの script exception）。
+    images = aviutl2.render_cases(cases).images
 
     drawn_when_hidden = [
-        case_id for case_id, image in zip(case_ids, hidden_images, strict=True) if image.getbbox() is not None
+        case_id for case_id in REJECTED_FORMULAS if images[f"hidden_{case_id}"].getbbox() is not None
     ]
-    no_guide = [
-        case_id for case_id, image in zip(case_ids, guided_images, strict=True) if image.getbbox() is None
-    ]
+    no_guide = [case_id for case_id in REJECTED_FORMULAS if images[f"guided_{case_id}"].getbbox() is None]
     bar_drawn = [
-        case_id
-        for case_id, image in zip(case_ids, guided_images, strict=True)
-        if count_pixels(image, BAR_GREEN) > 0
+        case_id for case_id in REJECTED_FORMULAS if count_pixels(images[f"guided_{case_id}"], BAR_GREEN) > 0
     ]
     assert drawn_when_hidden == [], "「表示しない」なのに何かが描かれた"
     assert no_guide == [], "「常に」なのに案内が出ていない"
@@ -557,15 +541,14 @@ def test_gauge(aviutl2: AviUtl2) -> None:
         ("given_half", 50, 100, 5, 2),
     ]
 
-    images = render_cases(
-        aviutl2,
-        [
-            (base(value), gauge_slot(BAR, gauge_max=gauge_max, count=count))
-            for _, value, gauge_max, count, _ in cases
-        ],
-    )
+    images = aviutl2.render_cases(
+        {
+            case_id: case(base(value), gauge_slot(BAR, gauge_max=gauge_max, count=count))
+            for case_id, value, gauge_max, count, _ in cases
+        }
+    ).images
 
-    actual = {case[0]: count_pixels(image, BAR_GREEN) for case, image in zip(cases, images, strict=True)}
+    actual = {case_id: count_pixels(image, BAR_GREEN) for case_id, image in images.items()}
     expected = {case_id: bar_pixels(number) for case_id, _, _, _, number in cases}
     assert actual == expected
 
@@ -604,18 +587,19 @@ def test_gauge_and_still_guide(aviutl2: AviUtl2) -> None:
         ("still_no_image", still_slot(""), slot("")),
         ("still_missing", still_slot(MISSING), slot(MISSING)),
     ]
-    target_cases = [(base(0, guide="常に"), target) for _, target, _ in cases]
-    sequence_cases = [(base(0, guide="常に"), sequence) for _, _, sequence in cases]
+    all_cases = {}
+    for case_id, target, sequence in cases:
+        all_cases[case_id] = case(base(0, guide="常に"), target)
+        all_cases[f"{case_id}_seq"] = case(base(0, guide="常に"), sequence)
 
-    images = render_cases(aviutl2, target_cases + sequence_cases)
-    target_images = images[: len(cases)]
-    sequence_images = images[len(cases) :]
+    images = aviutl2.render_cases(all_cases).images
 
-    no_guide = [case[0] for case, image in zip(cases, target_images, strict=True) if image.getbbox() is None]
+    case_ids = [case_id for case_id, _, _ in cases]
+    no_guide = [case_id for case_id in case_ids if images[case_id].getbbox() is None]
     different = [
-        case[0]
-        for case, target, sequence in zip(cases, target_images, sequence_images, strict=True)
-        if ImageChops.difference(target, sequence).getbbox() is not None
+        case_id
+        for case_id in case_ids
+        if ImageChops.difference(images[case_id], images[f"{case_id}_seq"]).getbbox() is not None
     ]
     assert no_guide == [], "案内が出ていない"
     assert different == [], "連番スロットの案内と見た目が違う"
@@ -651,13 +635,15 @@ def test_still_ignores_values(aviutl2: AviUtl2, still_image: Path) -> None:
 
 def test_still_position_and_scale(aviutl2: AviUtl2, still_image: Path) -> None:
     """RM-F17: 静止画スロットの X・Y・拡大率で、ずらした位置に指定の大きさで描く。"""
-    plain, moved = render_cases(
-        aviutl2,
-        [(base(0), still_slot(still_image)), (base(0), still_slot(still_image, x=-100, y=50, scale=50))],
-    )
+    images = aviutl2.render_cases(
+        {
+            "plain": case(base(0), still_slot(still_image)),
+            "moved": case(base(0), still_slot(still_image, x=-100, y=50, scale=50)),
+        }
+    ).images
 
-    left, top, right, bottom = color_mask(plain, BAR_GREEN).getbbox()
-    moved_left, moved_top, moved_right, moved_bottom = color_mask(moved, BAR_GREEN).getbbox()
+    left, top, right, bottom = color_mask(images["plain"], BAR_GREEN).getbbox()
+    moved_left, moved_top, moved_right, moved_bottom = color_mask(images["moved"], BAR_GREEN).getbbox()
     assert (moved_left + moved_right) / 2 == pytest.approx(320 - 100 + ((left + right) / 2 - 320) / 2, abs=2)
     assert (moved_top + moved_bottom) / 2 == pytest.approx(240 + 50 + ((top + bottom) / 2 - 240) / 2, abs=2)
     assert moved_right - moved_left == pytest.approx((right - left) / 2, abs=2)
@@ -711,16 +697,15 @@ def test_number_text_color(aviutl2: AviUtl2) -> None:
 
 def test_number_rejected_formula(aviutl2: AviUtl2) -> None:
     """RM-F32: 使えない計算式を含むテキストは表示せず、案内を出す。"""
-    hidden, guided = render_cases(
-        aviutl2,
-        [
-            (base(1, guide="表示しない"), number_slot("HP {io}")),
-            (base(1, guide="常に"), number_slot("HP {io}")),
-        ],
-    )
+    images = aviutl2.render_cases(
+        {
+            "hidden": case(base(1, guide="表示しない"), number_slot("HP {io}")),
+            "guided": case(base(1, guide="常に"), number_slot("HP {io}")),
+        }
+    ).images
 
-    assert hidden.getbbox() is None
-    assert guided.getbbox() is not None
+    assert images["hidden"].getbbox() is None
+    assert images["guided"].getbbox() is not None
 
 
 # (id, 値1, 計算式を書いたテキスト, 小数の扱い, 桁数（0 は「しない」）, 期待する文字)
@@ -760,26 +745,18 @@ def test_number_format(aviutl2: AviUtl2) -> None:
     全桁を正確に表せない大きな数は、Lua の書き方で表示される。
     計算式を書いたテキストと、期待する文字をそのまま書いたテキストの描画を比べる。
     """
-    actual_cases = [
-        (base(value), number_slot(formula, decimal=decimal, digits=digits))
-        for _, value, formula, decimal, digits, _ in NUMBER_FORMAT_CASES
-    ]
-    expected_cases = [
-        (base(value), number_slot(expected_text)) for _, value, _, _, _, expected_text in NUMBER_FORMAT_CASES
-    ]
+    cases = {}
+    for case_id, value, formula, decimal, digits, expected_text in NUMBER_FORMAT_CASES:
+        cases[case_id] = case(base(value), number_slot(formula, decimal=decimal, digits=digits))
+        cases[f"{case_id}_exp"] = case(base(value), number_slot(expected_text))
 
-    images = render_cases(aviutl2, actual_cases + expected_cases)
-    actual_images = images[: len(NUMBER_FORMAT_CASES)]
-    expected_images = images[len(NUMBER_FORMAT_CASES) :]
+    images = aviutl2.render_cases(cases).images
 
-    case_ids = [case[0] for case in NUMBER_FORMAT_CASES]
-    nothing_drawn = [
-        case_id for case_id, image in zip(case_ids, actual_images, strict=True) if image.getbbox() is None
-    ]
+    nothing_drawn = [case_id for case_id, *_ in NUMBER_FORMAT_CASES if images[case_id].getbbox() is None]
     different = [
-        f"{case[0]}（期待: {case[5]!r}）"
-        for case, actual, expected in zip(NUMBER_FORMAT_CASES, actual_images, expected_images, strict=True)
-        if ImageChops.difference(actual, expected).getbbox() is not None
+        f"{case_id}（期待: {expected_text!r}）"
+        for case_id, _, _, _, _, expected_text in NUMBER_FORMAT_CASES
+        if ImageChops.difference(images[case_id], images[f"{case_id}_exp"]).getbbox() is not None
     ]
     assert nothing_drawn == [], "何も描かれていない"
     assert different == [], "期待する文字の描画と違う"
@@ -811,16 +788,19 @@ def test_repeat_alignment(aviutl2: AviUtl2) -> None:
         ("right", "右揃え", 10),
     ]
 
-    images = render_cases(
-        aviutl2,
-        [(base(3, 3), repeat_slot(NUMBER, margin=margin, align=align)) for _, align, margin in cases],
+    images = aviutl2.render_cases(
+        {
+            case_id: case(base(3, 3), repeat_slot(NUMBER, margin=margin, align=align))
+            for case_id, align, margin in cases
+        },
         width=1280,
-    )
+    ).images
 
     white_left, white_top, white_right, _ = number_white_box(3)
     actual = {}
     expected = {}
-    for (case_id, align, margin), image in zip(cases, images, strict=True):
+    for case_id, align, margin in cases:
+        image = images[case_id]
         cell_width = NUMBER_WIDTH + margin * 2
         row_width = cell_width * 3
         if align == "左揃え":
@@ -852,25 +832,27 @@ def test_repeat_wraps(aviutl2: AviUtl2) -> None:
 
 def test_repeat_nothing_below_one(aviutl2: AviUtl2) -> None:
     """RM-F51: 並べる数が 0 以下なら、何も表示しない。"""
-    zero, negative = render_cases(
-        aviutl2, [(base(3, 0), repeat_slot(NUMBER)), (base(3, -1), repeat_slot(NUMBER))]
-    )
+    images = aviutl2.render_cases(
+        {"zero": case(base(3, 0), repeat_slot(NUMBER)), "negative": case(base(3, -1), repeat_slot(NUMBER))}
+    ).images
 
-    assert zero.getbbox() is None
-    assert negative.getbbox() is None
+    drawn = [case_id for case_id, image in images.items() if image.getbbox() is not None]
+    assert drawn == []
 
 
 def test_repeat_limit(aviutl2: AviUtl2) -> None:
     """RM-F51: 並べる数は 100 まで。150 を指定しても 100 個と同じになる。"""
-    counts = [100, 150, 99]
-    at_limit, over_limit, under_limit = render_cases(
-        aviutl2,
-        [(base(3, count), repeat_slot(NUMBER, wrap=20, scale=5)) for count in counts],
+    counts = {"at_limit": 100, "over_limit": 150, "under_limit": 99}
+    images = aviutl2.render_cases(
+        {
+            case_id: case(base(3, count), repeat_slot(NUMBER, wrap=20, scale=5))
+            for case_id, count in counts.items()
+        },
         width=1280,
-    )
+    ).images
 
-    assert ImageChops.difference(at_limit, over_limit).getbbox() is None
-    assert ImageChops.difference(at_limit, under_limit).getbbox() is not None
+    assert ImageChops.difference(images["at_limit"], images["over_limit"]).getbbox() is None
+    assert ImageChops.difference(images["at_limit"], images["under_limit"]).getbbox() is not None
 
 
 # ---- 位置と大きさ ----
@@ -924,6 +906,37 @@ def test_works_after_renaming_the_files(aviutl2: AviUtl2, renamed_names: tuple[s
     assert_number_at(image, 1040, 3)
 
 
+# ---- 項目名の検査 ----
+
+# 連番まとめのスクリプトすべて（id は短い英数字）。
+SCRIPT_EFFECTS = {
+    "base": BASE,
+    "slot": SLOT,
+    "formula": FORMULA_SLOT,
+    "number": NUMBER_SLOT,
+    "repeat": REPEAT_SLOT,
+    "gauge": GAUGE_SLOT,
+    "still": STILL_SLOT,
+}
+
+
+@pytest.mark.parametrize("effect_name", SCRIPT_EFFECTS.values(), ids=SCRIPT_EFFECTS.keys())
+def test_unknown_param(aviutl2: AviUtl2, effect_name: str) -> None:
+    """どのスクリプトも、ピルリナが項目名の打ち間違いを描画する前に見つけられる。
+
+    これが通るので、ほかのテストのヘルパー（slot() など）の項目名は、スクリプトの設定行と一致している。
+    スクリプトに読み方の分からない設定行（--TODO: など）が入って検査が外れたときは、
+    pyproject.toml の filterwarnings で警告を失敗にしている。
+    """
+    wrong = Effect(effect_name, {"無い項目": "0"})
+    # 土台なら土台そのものを、スロットなら土台に付けて試す。
+    broken_project = project(wrong) if effect_name == BASE else project(base(0), wrong)
+
+    # AviUtl2 を起動する前に ValueError になる。
+    with pytest.raises(ValueError, match="項目「無い項目」はありません"):
+        aviutl2.render(broken_project, [0])
+
+
 # ---- 日本語のパス ----
 
 
@@ -940,16 +953,15 @@ def japanese_bar(tmp_path: Path) -> Path:
 def test_japanese_path(aviutl2: AviUtl2, japanese_bar: Path) -> None:
     """フォルダ名やファイル名に日本語を含む画像も、表示でき、枚数も数えられる。"""
     # ループで、枚数（11 枚）を数える処理も通す。値 14 は 3 番目に戻る。
-    image_shown, image_loop = render_cases(
-        aviutl2,
-        [
-            (base(3, 0), slot(japanese_bar, source=1)),
-            (base(0, 14), slot(japanese_bar, source=2, outside="ループ")),
-        ],
-    )
+    images = aviutl2.render_cases(
+        {
+            "shown": case(base(3, 0), slot(japanese_bar, source=1)),
+            "loop": case(base(0, 14), slot(japanese_bar, source=2, outside="ループ")),
+        }
+    ).images
 
-    assert count_pixels(image_shown, BAR_GREEN) == bar_pixels(3)
-    assert count_pixels(image_loop, BAR_GREEN) == bar_pixels(3)
+    actual = {case_id: count_pixels(image, BAR_GREEN) for case_id, image in images.items()}
+    assert actual == {"shown": bar_pixels(3), "loop": bar_pixels(3)}
 
 
 def test_other_ffi_declarations(aviutl2: AviUtl2, japanese_bar: Path) -> None:
@@ -968,7 +980,7 @@ def test_other_ffi_declarations(aviutl2: AviUtl2, japanese_bar: Path) -> None:
 
 # ---- 案内 ----
 
-# 案内が出るスロットの組み合わせ。id は、基準画像のフレーム番号の順（frame_00000 が no_slot）。
+# 案内が出るスロットの組み合わせ。id は、基準画像のファイル名（no_slot.png など）にもなる。
 GUIDE_CASES = {
     "no_slot": (),
     "no_image": (slot(),),
@@ -980,11 +992,11 @@ GUIDE_CASES = {
 
 def test_guide_not_in_output(aviutl2: AviUtl2) -> None:
     """「案内の表示」が「選択中だけ」なら、出力には案内が表示されない。"""
-    images = render_cases(aviutl2, [(base(0), *slots) for slots in GUIDE_CASES.values()])
+    images = aviutl2.render_cases(
+        {case_id: case(base(0), *slots) for case_id, slots in GUIDE_CASES.items()}
+    ).images
 
-    drawn = [
-        case_id for case_id, image in zip(GUIDE_CASES, images, strict=True) if image.getbbox() is not None
-    ]
+    drawn = [case_id for case_id, image in images.items() if image.getbbox() is not None]
     assert drawn == [], "出力に案内が描かれた"
 
 
@@ -1013,16 +1025,13 @@ def test_guide_is_never_shown_when_disabled(aviutl2: AviUtl2) -> None:
 def test_guide_always_shown(aviutl2: AviUtl2) -> None:
     """「案内の表示」が「常に」なら、出力にも案内が表示される。見た目は基準画像（目視で確認済み）と比べる。
 
-    GUIDE_CASES の順に1フレームずつ描くので、基準画像の frame_0000n は n 番目のケース。
+    基準画像は、ケースid の名前（test_guide_always_shown/no_slot.png など）。
     """
-    result = aviutl2.render(
-        cases_project([(base(0, guide="常に"), *slots) for slots in GUIDE_CASES.values()]),
-        list(range(len(GUIDE_CASES))),
+    result = aviutl2.render_cases(
+        {case_id: case(base(0, guide="常に"), *slots) for case_id, slots in GUIDE_CASES.items()}
     )
 
-    nothing_drawn = [
-        case_id for frame, case_id in enumerate(GUIDE_CASES) if result.images[frame].getbbox() is None
-    ]
+    nothing_drawn = [case_id for case_id, image in result.images.items() if image.getbbox() is None]
     assert nothing_drawn == [], "案内が出ていない"
     aviutl2.assert_snapshot(result)
 

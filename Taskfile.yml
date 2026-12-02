@@ -10,7 +10,7 @@ tasks:
   test:
     desc: AviUtl2 を起動してスクリプトを検証する
     cmds:
-      - uv run pytest {{.CLI_ARGS}}
+      - uv run pytest -n 4 {{.CLI_ARGS}}
 
   package:
     desc: 配布物（dist/renban-matome-vX.Y.Z.au2pkg.zip）を作る
@@ -22,10 +22,10 @@ tasks:
     cmds:
       - uv run python tools/check-release.py
       - task: check
-      - uv run pytest
+      - uv run pytest -n 4
       - task: package
       # tests を明示すると、tests/conftest.py の --package を受け付ける。
-      - uv run pytest tests --package dist/renban-matome-v{{.VERSION}}.au2pkg.zip
+      - uv run pytest -n 4 tests --package dist/renban-matome-v{{.VERSION}}.au2pkg.zip
     vars:
       VERSION:
         sh: uv run python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
