@@ -1,5 +1,5 @@
 --label:連番まとめ
---information:連番スロット（計算式） v0.3.0（「連番まとめ（値）」に付けて使う）
+--information:連番スロット（計算式） v0.4.0（「連番まとめ（値）」に付けて使う）
 --require:2011700
 --value@slot_kind:スロットの種類,"計算式"
 --hide@slot_kind
