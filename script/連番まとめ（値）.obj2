@@ -1,5 +1,5 @@
 --label:連番まとめ
---information:連番まとめ（値） v0.3.0
+--information:連番まとめ（値） v0.4.0
 --require:2011700
 --track@value1:値1,-1,999,0,1
 --track@value2:値2,-1,999,0,1
