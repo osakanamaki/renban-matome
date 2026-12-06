@@ -169,8 +169,10 @@ def project(
     return Project(width, 480, [host])
 
 
-def case(*effects: Effect) -> list[Effect]:
+def case(*effects: Effect, standard: dict[str, object] | None = None) -> list[Effect]:
     """aviutl2.render_cases() に渡す1ケース。土台とスロットの後ろに、標準描画を足す。
+
+    standard は標準描画の項目（"拡大率": "50.000" など）。省略すると既定のまま。
 
     AviUtl2 の起動が試験時間のほとんどを占めるため、1フレームで確かめられるケースは
     aviutl2.render_cases({ケースid: case(...)}) で、1回の起動にまとめて描く。
@@ -178,7 +180,7 @@ def case(*effects: Effect) -> list[Effect]:
     同じ起動の中で描くので、土台が使い回す状態（数えた枚数など）はケースをまたいで残る。
     初めて描くときの動きを確かめたいケースは、ほかのケースと違う画像を使う。
     """
-    return [*effects, Effect("標準描画")]
+    return [*effects, Effect("標準描画", standard or {})]
 
 
 def color_mask(image: Image.Image, color: tuple[int, int, int]) -> Image.Image:
@@ -889,6 +891,44 @@ def test_slot_position_and_scale(aviutl2: AviUtl2) -> None:
     image_center_y = (expected_top + expected_bottom) / 2 - NUMBER_HEIGHT / 2
     assert (number_left + number_right) / 2 == pytest.approx(940 + image_center_x * 2, abs=3)
     assert (number_top + number_bottom) / 2 == pytest.approx(290 + image_center_y * 2, abs=3)
+
+
+def test_base_zoom_scales_whole_layout(aviutl2: AviUtl2) -> None:
+    """RM-F17: 土台の拡大率と縦横比は、スロットの並び全体に、土台の位置を中心に効く。
+
+    スロットの X・Y のずれも、土台の拡大率の分だけ縮む・広がる。
+    """
+    # (id, 標準描画の項目, X 方向の倍率, Y 方向の倍率)
+    cases = [
+        ("plain", {}, 1.0, 1.0),
+        ("zoom_50", {"拡大率": "50.000"}, 0.5, 0.5),
+        ("zoom_200", {"拡大率": "200.000"}, 2.0, 2.0),
+        # 縦横比が正なら横が縮む（50 で横が半分）。
+        ("aspect", {"縦横比": "50.000"}, 0.5, 1.0),
+    ]
+
+    # 数字（値1 = 3）を、土台から右に 150・下に 50 ずらして置く。
+    images = aviutl2.render_cases(
+        {
+            case_id: case(base(3), slot(NUMBER, x=150, y=50), standard=standard)
+            for case_id, standard, _, _ in cases
+        },
+        width=1280,
+    ).images
+
+    # 土台の位置は画面の中央 (640, 240)。白い部分の範囲が、土台の位置を中心に倍率どおりになる。
+    left, top, right, bottom = color_mask(images["plain"], NUMBER_WHITE).getbbox()
+    actual = {}
+    expected = {}
+    for case_id, _, scale_x, scale_y in cases:
+        actual[case_id] = color_mask(images[case_id], NUMBER_WHITE).getbbox()
+        expected[case_id] = (
+            pytest.approx(640 + (left - 640) * scale_x, abs=2),
+            pytest.approx(240 + (top - 240) * scale_y, abs=2),
+            pytest.approx(640 + (right - 640) * scale_x, abs=2),
+            pytest.approx(240 + (bottom - 240) * scale_y, abs=2),
+        )
+    assert actual == expected
 
 
 # ---- ファイル名の変更 ----
