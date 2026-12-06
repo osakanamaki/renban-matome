@@ -10,6 +10,7 @@
 --track@value7:値7,-1,999,0,1
 --track@value8:値8,-1,999,0,1
 --select@guide_mode:案内の表示=1,選択中だけ=1,常に=2,表示しない=3
+--check@separate_objects:スロット毎に個別オブジェクト,1
 
 -- 連番まとめ（値）
 --
@@ -51,11 +52,17 @@
 --   画像を選ぶ値で画像を決め（連番スロットと同じ規則。範囲外は表示しない）、数を決める値の数だけ並べる。
 --   並べる位置は、画像の大きさが分かる、読み込んだ後に決める。
 --
--- 描き方:
---   表示物1つを1つの個別オブジェクトとして描き、スロットの X・Y・拡大率を反映する。
---   土台の拡大率（と縦横比）は、スロットの X・Y のずれにも掛けて、並び全体を土台の位置を中心に拡大縮小する。
---   土台の回転は、個別オブジェクトごとに、それぞれの中心で回る（並び全体としては回らない）。
---   案内を表示するときは、案内を最後の個別オブジェクトとして、土台の位置に描く。
+-- 描き方（「スロット毎に個別オブジェクト」で選ぶ）:
+--   個別オブジェクト（オン。既定）:
+--     表示物1つを1つの個別オブジェクトとして描き、スロットの X・Y・拡大率を反映する。
+--     土台の拡大率（と縦横比）は、スロットの X・Y のずれにも掛けて、並び全体を土台の位置を中心に拡大縮小する。
+--     土台の回転は、個別オブジェクトごとに、それぞれの中心で回る（並び全体としては回らない）。
+--     土台に付けたフィルタ効果は、表示物ごとに掛かる。
+--     案内を表示するときは、案内を最後の個別オブジェクトとして、土台の位置に描く。
+--   1枚にまとめる（オフ）:
+--     全部の表示物を仮想バッファに描き重ね、1枚の画像として出す。土台の位置を、画像の中心（回転・拡大の中心）にする。
+--     土台の拡大率・回転と、土台に付けたフィルタ効果は、まとめた1枚に掛かる。案内も、同じ1枚の土台の位置に描く。
+--     まとめた画像が仮想バッファの上限を超えるときは、個別オブジェクトで描き、案内を出す。
 
 local VALUE_COUNT = 8
 -- 自分より下のフィルタ効果を何個まで調べるか。範囲外も「スクリプト以外」も空のテキストになり区別できないため、上限を決める。
@@ -895,32 +902,9 @@ elseif image_slot_count > 0 and not has_any_image then
 	guide_lines[#guide_lines + 1] = "スロットに、画像を設定してください。"
 end
 
-local show_guide = #guide_lines > 0 and should_show_guide()
-local item_count = #draw_items
-local object_count = item_count
-if show_guide then
-	-- 案内は、最後の個別オブジェクトにする。
-	object_count = item_count + 1
-end
-if object_count == 0 then
-	-- 描くものが無い。何も表示しない。
-	return
-end
-
--- 土台の標準描画の拡大率（縦横比を含めた X・Y 方向の倍率。1.0 が等倍）。
--- 読めないときは等倍とみなす（obj.getvalue() は、対象が無いとき値を返さない）。
-local base_scale_x = obj.getvalue("sx")
-local base_scale_y = obj.getvalue("sy")
-base_scale_x = tonumber(base_scale_x) or 1
-base_scale_y = tonumber(base_scale_y) or 1
-
-obj.multiobject(object_count, function()
-	local item_index = obj.index + 1
-	if item_index > item_count then
-		load_guide_text(guide_lines)
-		return
-	end
-	local item = draw_items[item_index]
+-- 描くもの1つを、オブジェクトに読み込む。
+-- 戻り値: 読み込めたら true
+local function load_draw_item(item)
 	if item.kind == "text" then
 		obj.setfont(
 			item.font,
@@ -934,25 +918,154 @@ obj.multiobject(object_count, function()
 			item.line_spacing
 		)
 		obj.load("text", item.text)
-	else
-		local loaded = obj.load("image", item.path)
-		if not loaded then
+		return true
+	end
+	return obj.load("image", item.path)
+end
+
+-- 読み込んだ描くもの1つの、土台の位置からの中心のずれを返す（土台の拡大率を掛ける前）。
+-- 連番スロット（複製並べ）は、並びの中の位置を画像の大きさから決めるので、読み込んだ後に呼ぶ。
+local function draw_item_offset(item)
+	local offset_x = item.x
+	local offset_y = item.y
+	if item.layout ~= nil then
+		-- 並びの中の位置を、スロットの拡大率に合わせて広げる。
+		local center_x, center_y = repeat_offset(item.layout, item.repeat_index, obj.w, obj.h)
+		offset_x = offset_x + center_x * item.scale
+		offset_y = offset_y + center_y * item.scale
+	end
+	return offset_x, offset_y
+end
+
+-- 個別オブジェクトとして描く。描くもの1つを1つの個別オブジェクトにし、案内は最後の個別オブジェクトにする。
+local function draw_separately(items, lines, with_guide)
+	local item_count = #items
+	local object_count = item_count
+	if with_guide then
+		object_count = item_count + 1
+	end
+	-- 土台の標準描画の拡大率（縦横比を含めた X・Y 方向の倍率。1.0 が等倍）。
+	-- 読めないときは等倍とみなす（obj.getvalue() は、対象が無いとき値を返さない）。
+	local base_scale_x = obj.getvalue("sx")
+	local base_scale_y = obj.getvalue("sy")
+	base_scale_x = tonumber(base_scale_x) or 1
+	base_scale_y = tonumber(base_scale_y) or 1
+
+	obj.multiobject(object_count, function()
+		local item_index = obj.index + 1
+		if item_index > item_count then
+			load_guide_text(lines)
+			return
+		end
+		local item = items[item_index]
+		if not load_draw_item(item) then
 			obj.alpha = 0
 			return
 		end
+		-- 位置と大きさは、読み込んだ後に設定する（obj.load() で元に戻るため）。
+		local offset_x, offset_y = draw_item_offset(item)
+		-- 土台の拡大率は、個別オブジェクトの大きさには掛かるが、ずれには掛からない。
+		-- 並び全体が土台の位置を中心に拡大縮小するよう、ずれに土台の拡大率を掛ける。
+		obj.ox = obj.ox + offset_x * base_scale_x
+		obj.oy = obj.oy + offset_y * base_scale_y
+		obj.zoom = obj.zoom * item.scale
+	end)
+end
+
+-- 仮想バッファの1辺の上限。これより大きく作ろうとすると、黙ってこの大きさに切り詰められる（2.11）。
+local MAX_TEMPBUFFER_SIZE = 16384
+
+-- 1枚にまとめて描く。全部の描くもの（と案内）を仮想バッファに描き重ね、1枚の画像として出す。
+-- 土台の標準描画（拡大率・回転など）は、まとめた1枚に掛かるので、並び全体が1つの塊として動く。
+-- 戻り値: 描けたら true。まとめた画像が仮想バッファの上限を超えるときは、何も描かずに false。
+local function draw_merged(items, lines, with_guide)
+	-- 1巡目：描くものを読み込み、大きさと位置を記録する（画像の大きさは読み込むまで分からない）。
+	local placements = {}
+	for item_index = 1, #items do
+		local item = items[item_index]
+		if load_draw_item(item) then
+			local offset_x, offset_y = draw_item_offset(item)
+			placements[#placements + 1] = {
+				item = item,
+				x = offset_x,
+				y = offset_y,
+				width = obj.w * item.scale,
+				height = obj.h * item.scale,
+				scale = item.scale,
+			}
+		end
 	end
-	-- 位置と大きさは、読み込んだ後に設定する（obj.load() で元に戻るため）。
-	local offset_x = 0
-	local offset_y = 0
-	if item.layout ~= nil then
-		-- 連番スロット（複製並べ）。並びの中の位置を、拡大率に合わせて広げる。
-		local center_x, center_y = repeat_offset(item.layout, item.repeat_index, obj.w, obj.h)
-		offset_x = center_x * item.scale
-		offset_y = center_y * item.scale
+	if with_guide then
+		-- 案内は、土台の位置に等倍で描く。
+		load_guide_text(lines)
+		placements[#placements + 1] = { item = nil, x = 0, y = 0, width = obj.w, height = obj.h, scale = 1 }
 	end
-	-- 土台の拡大率は、個別オブジェクトの大きさには掛かるが、ずれには掛からない。
-	-- 並び全体が土台の位置を中心に拡大縮小するよう、ずれに土台の拡大率を掛ける。
-	obj.ox = obj.ox + (item.x + offset_x) * base_scale_x
-	obj.oy = obj.oy + (item.y + offset_y) * base_scale_y
-	obj.zoom = obj.zoom * item.scale
-end)
+	if #placements == 0 then
+		return true
+	end
+
+	-- 全部を囲む範囲（土台の位置からのずれ）。端は画素の境目にそろえる。
+	local left = math.huge
+	local top = math.huge
+	local right = -math.huge
+	local bottom = -math.huge
+	for placement_index = 1, #placements do
+		local placement = placements[placement_index]
+		left = math.min(left, placement.x - placement.width / 2)
+		top = math.min(top, placement.y - placement.height / 2)
+		right = math.max(right, placement.x + placement.width / 2)
+		bottom = math.max(bottom, placement.y + placement.height / 2)
+	end
+	left = math.floor(left)
+	top = math.floor(top)
+	right = math.ceil(right)
+	bottom = math.ceil(bottom)
+	local buffer_width = right - left
+	local buffer_height = bottom - top
+	if buffer_width > MAX_TEMPBUFFER_SIZE or buffer_height > MAX_TEMPBUFFER_SIZE then
+		return false
+	end
+	if buffer_width <= 0 or buffer_height <= 0 then
+		-- 拡大率 0 のスロットだけのとき。描くものが見えないので、何も描かない。
+		obj.alpha = 0
+		return true
+	end
+	-- 仮想バッファの中心の、土台の位置からのずれ。
+	local center_x = (left + right) / 2
+	local center_y = (top + bottom) / 2
+
+	-- 2巡目：仮想バッファに描き重ねる。仮想バッファへの obj.draw() は、引数の座標（バッファの中心から）で描く。
+	obj.setoption("drawtarget", "tempbuffer", buffer_width, buffer_height)
+	for placement_index = 1, #placements do
+		local placement = placements[placement_index]
+		if placement.item == nil then
+			load_guide_text(lines)
+		else
+			load_draw_item(placement.item)
+		end
+		obj.draw(placement.x - center_x, placement.y - center_y, 0, placement.scale)
+	end
+	obj.load("tempbuffer")
+	obj.setoption("drawtarget", "framebuffer")
+	-- 土台の位置（ずれ 0 の点）を、まとめた画像の中心にする。
+	-- 中心は、表示する位置と、回転・拡大の中心になるので、土台を回すと並び全体が土台の位置を中心に回る。
+	obj.cx = -center_x
+	obj.cy = -center_y
+	return true
+end
+
+local show_guide = #guide_lines > 0 and should_show_guide()
+if #draw_items == 0 and not show_guide then
+	-- 描くものが無い。何も表示しない。
+	return
+end
+
+if not is_checked(separate_objects) then
+	if draw_merged(draw_items, guide_lines, show_guide) then
+		return
+	end
+	-- 大きすぎてまとめられない。個別オブジェクトで描き、理由を案内する。
+	guide_lines[#guide_lines + 1] = "スロットが離れすぎていて、1枚にまとめられません。\n（スロット毎に個別オブジェクトで描いています）"
+	show_guide = should_show_guide()
+end
+draw_separately(draw_items, guide_lines, show_guide)
