@@ -41,7 +41,8 @@
 --   値が負なら表示しない。上限より大きければ、最後の画像（満タン）のまま。
 --
 -- 静止画スロット:
---   選んだ画像を、値に左右されず常に描く。ファイル名に番号は要らない。
+--   選んだ画像を描く。ファイル名に番号は要らない。
+--   従う値が「常に表示」なら、値に左右されず常に描く。値1〜値8 を選んだときは、その値が負なら描かない。
 --
 -- テキスト数値スロット:
 --   テキストの中の {計算式} を計算結果に置き換えて、文字として描く（例: "HP {値1}"）。
@@ -595,10 +596,16 @@ local function resolve_gauge_slot(effect_key, values)
 	return { { kind = "image", path = path, x = placement.x, y = placement.y, scale = placement.scale } }, nil
 end
 
--- 静止画スロット1つを読み、描くものを決める。値に左右されず、選んだ画像をそのまま描く。
+-- 静止画スロット1つを読み、描くものを決める。選んだ画像をそのまま描く。
+-- 従う値が「常に表示」（値1〜値8 のどれでもない）なら、値に左右されず描く。
+-- 値1〜値8 を選んだときは、その値が負なら描かない（連番スロットの「-1 で消える」とそろえる。不備ではないので案内しない）。
 -- 戻り値: 描くものの配列、案内の文（不備が無いときは nil）
-local function resolve_still_slot(effect_key)
+local function resolve_still_slot(effect_key, values)
 	if not has_image(effect_key) then
+		return {}, nil
+	end
+	local value_number = value_number_of(read_item(effect_key, "従う値"))
+	if value_number ~= nil and values[value_number] < 0 then
 		return {}, nil
 	end
 	local image_path = read_item(effect_key, "画像")
@@ -876,7 +883,7 @@ for slot_index = 1, #slot_effects do
 	elseif slot_effect.kind == SLOT_KIND_GAUGE then
 		items, guide_line = resolve_gauge_slot(slot_effect.effect_key, values)
 	elseif slot_effect.kind == SLOT_KIND_STILL then
-		items, guide_line = resolve_still_slot(slot_effect.effect_key)
+		items, guide_line = resolve_still_slot(slot_effect.effect_key, values)
 	else
 		guide_line = "この土台は「" .. slot_effect.kind .. "」のスロットに対応していません。"
 	end

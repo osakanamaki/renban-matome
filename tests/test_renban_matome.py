@@ -99,10 +99,16 @@ def gauge_slot(image: Path | str = "", *, gauge_max: int = 100, count: int = 0, 
     return Effect(GAUGE_SLOT, params)
 
 
-def still_slot(image: Path | str = "", *, x: float = 0, y: float = 0, scale: float = 100) -> Effect:
-    """静止画スロット。x・y は土台からのずれ、scale は拡大率（%）。"""
+def still_slot(
+    image: Path | str = "", *, source: int = 0, x: float = 0, y: float = 0, scale: float = 100
+) -> Effect:
+    """静止画スロット。source は従う値の番号（0 は「常に表示」）。
+
+    x・y は土台からのずれ、scale は拡大率（%）。
+    """
     params: dict[str, object] = {
         "画像": image,
+        "従う値": f"値{source}" if source > 0 else "常に表示",
         "X": f"{x:.1f}",
         "Y": f"{y:.1f}",
         "拡大率": f"{scale:.2f}",
@@ -631,6 +637,41 @@ def test_still_ignores_values(aviutl2: AviUtl2, still_image: Path) -> None:
 
     for frame in (0, 1, 2):
         assert count_pixels(result.images[frame], BAR_GREEN) == bar_pixels(7), f"frame {frame}"
+
+
+def test_still_follows_value(aviutl2: AviUtl2, still_image: Path) -> None:
+    """RM-F72: 従う値を選ぶと、その値が負のときだけ表示しない。ほかの値には左右されない。"""
+    # (id, 土台の値, 従う値の番号（0 は「常に表示」）, 表示されるか)
+    cases = [
+        ("always_negative", (-1,), 0, True),
+        ("zero", (0,), 1, True),
+        ("positive", (5,), 1, True),
+        ("negative", (-1,), 1, False),
+        ("other_negative", (-1, 0), 2, True),
+        ("own_negative", (5, -1), 2, False),
+    ]
+
+    images = aviutl2.render_cases(
+        {
+            case_id: case(base(*values), still_slot(still_image, source=source))
+            for case_id, values, source, _ in cases
+        }
+    ).images
+
+    actual = {case_id: count_pixels(image, BAR_GREEN) for case_id, image in images.items()}
+    expected = {case_id: bar_pixels(7) if shown else 0 for case_id, _, _, shown in cases}
+    assert actual == expected
+
+
+def test_still_hidden_while_moving_up_from_negative(aviutl2: AviUtl2, still_image: Path) -> None:
+    """RM-F72: -1 から 0 へ動かす途中（-0.5）も、負なので表示しない（連番スロット（ゲージ）と同じ）。"""
+    effect = base("-1.00,0.00,直線移動,0")
+
+    result = aviutl2.render(project(effect, still_slot(still_image, source=1), end=2), [0, 1, 2])
+
+    assert result.images[0].getbbox() is None
+    assert result.images[1].getbbox() is None
+    assert count_pixels(result.images[2], BAR_GREEN) == bar_pixels(7)
 
 
 def test_still_position_and_scale(aviutl2: AviUtl2, still_image: Path) -> None:
