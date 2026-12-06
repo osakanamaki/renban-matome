@@ -54,6 +54,8 @@
 --
 -- 描き方:
 --   表示物1つを1つの個別オブジェクトとして描き、スロットの X・Y・拡大率を反映する。
+--   土台の拡大率（と縦横比）は、スロットの X・Y のずれにも掛けて、並び全体を土台の位置を中心に拡大縮小する。
+--   土台の回転は、個別オブジェクトごとに、それぞれの中心で回る（並び全体としては回らない）。
 --   案内を表示するときは、案内を最後の個別オブジェクトとして、土台の位置に描く。
 
 local VALUE_COUNT = 8
@@ -912,6 +914,13 @@ if object_count == 0 then
 	return
 end
 
+-- 土台の標準描画の拡大率（縦横比を含めた X・Y 方向の倍率。1.0 が等倍）。
+-- 読めないときは等倍とみなす（obj.getvalue() は、対象が無いとき値を返さない）。
+local base_scale_x = obj.getvalue("sx")
+local base_scale_y = obj.getvalue("sy")
+base_scale_x = tonumber(base_scale_x) or 1
+base_scale_y = tonumber(base_scale_y) or 1
+
 obj.multiobject(object_count, function()
 	local item_index = obj.index + 1
 	if item_index > item_count then
@@ -948,7 +957,9 @@ obj.multiobject(object_count, function()
 		offset_x = center_x * item.scale
 		offset_y = center_y * item.scale
 	end
-	obj.ox = obj.ox + item.x + offset_x
-	obj.oy = obj.oy + item.y + offset_y
+	-- 土台の拡大率は、個別オブジェクトの大きさには掛かるが、ずれには掛からない。
+	-- 並び全体が土台の位置を中心に拡大縮小するよう、ずれに土台の拡大率を掛ける。
+	obj.ox = obj.ox + (item.x + offset_x) * base_scale_x
+	obj.oy = obj.oy + (item.y + offset_y) * base_scale_y
 	obj.zoom = obj.zoom * item.scale
 end)
