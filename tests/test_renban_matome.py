@@ -41,9 +41,15 @@ NUMBER_WHITE = (255, 255, 255)
 NUMBER_WIDTH, NUMBER_HEIGHT = 160, 120
 
 
-def base(*values: int | str, guide: str = "選択中だけ", name: str = BASE) -> Effect:
-    """土台。values は値1から順（省略した値は 0）。文字列なら中間点つきのトラックバーの書き方。"""
-    params: dict[str, object] = {"案内の表示": guide}
+def base(*values: int | str, guide: str = "選択中だけ", separate: bool = True, name: str = BASE) -> Effect:
+    """土台。values は値1から順（省略した値は 0）。文字列なら中間点つきのトラックバーの書き方。
+
+    separate は「スロット毎に個別オブジェクト」（False なら1枚にまとめて描く）。
+    """
+    params: dict[str, object] = {
+        "案内の表示": guide,
+        "スロット毎に個別オブジェクト": "1" if separate else "0",
+    }
     for value_number, value in enumerate(values, start=1):
         params[f"値{value_number}"] = str(value)
     return Effect(name, params)
@@ -970,6 +976,114 @@ def test_base_zoom_scales_whole_layout(aviutl2: AviUtl2) -> None:
             pytest.approx(240 + (bottom - 240) * scale_y, abs=2),
         )
     assert actual == expected
+
+
+# ---- 描き方（1枚にまとめる） ----
+
+
+def merged_layouts() -> dict[str, tuple[Effect, ...]]:
+    """描き方を比べるスロットの並び（重ならない位置に置く）。"""
+    return {
+        "sequence": (slot(BAR, x=-300, y=-150), slot(NUMBER, source=2, x=300, y=50, scale=200)),
+        "repeat": (repeat_slot(NUMBER, margin=10, align="中央揃え"),),
+        "text": (number_slot("HP {値1}", x=-200), slot(NUMBER, source=2, x=200)),
+    }
+
+
+def test_merged_looks_like_separate(aviutl2: AviUtl2) -> None:
+    """RM-F24: 1枚にまとめて描いても、重ならない並びは、個別オブジェクトと同じ見た目になる。"""
+    cases = {}
+    for case_id, slots in merged_layouts().items():
+        cases[f"{case_id}_sep"] = case(base(10, 3), *slots)
+        cases[f"{case_id}_mrg"] = case(base(10, 3, separate=False), *slots)
+
+    images = aviutl2.render_cases(cases, width=1280).images
+
+    nothing_drawn = [case_id for case_id, image in images.items() if image.getbbox() is None]
+    different = [
+        case_id
+        for case_id in merged_layouts()
+        if ImageChops.difference(images[f"{case_id}_sep"], images[f"{case_id}_mrg"]).getbbox() is not None
+    ]
+    assert nothing_drawn == []
+    assert different == [], "1枚にまとめた描き方と、個別オブジェクトの描き方で、見た目が違う"
+
+
+def test_merged_rotates_and_zooms_as_block(aviutl2: AviUtl2) -> None:
+    """RM-F24: 1枚にまとめると、土台の回転と拡大率が、並び全体に土台の位置を中心に掛かる。
+
+    Z 軸回転 90 度で、土台から右に 150 ずらした数字が、土台の下 150 に来る（時計回り）。
+    """
+    effects = (base(3, separate=False), slot(NUMBER, x=150))
+    images = aviutl2.render_cases(
+        {
+            "plain": case(*effects),
+            "rotated": case(*effects, standard={"Z軸回転": "90.00"}),
+            "zoom_50": case(*effects, standard={"拡大率": "50.000"}),
+        }
+    ).images
+
+    # 土台の位置は画面の中央 (320, 240)。
+    left, top, right, bottom = color_mask(images["plain"], NUMBER_WHITE).getbbox()
+    actual = {
+        case_id: color_mask(images[case_id], NUMBER_WHITE).getbbox() for case_id in ("rotated", "zoom_50")
+    }
+    expected = {
+        # 時計回りに 90 度：(x, y) → (-y, x)。範囲の端は1画素ずれることがある。
+        "rotated": (
+            pytest.approx(320 - (bottom - 240), abs=2),
+            pytest.approx(240 + (left - 320), abs=2),
+            pytest.approx(320 - (top - 240), abs=2),
+            pytest.approx(240 + (right - 320), abs=2),
+        ),
+        "zoom_50": (
+            pytest.approx(320 + (left - 320) * 0.5, abs=2),
+            pytest.approx(240 + (top - 240) * 0.5, abs=2),
+            pytest.approx(320 + (right - 320) * 0.5, abs=2),
+            pytest.approx(240 + (bottom - 240) * 0.5, abs=2),
+        ),
+    }
+    assert actual == expected
+
+
+def test_merged_guide(aviutl2: AviUtl2) -> None:
+    """RM-F24: 1枚にまとめるときも、案内は土台の位置に描かれ、ほかのスロットも描かれる。
+
+    見た目は、個別オブジェクトで描いたものと同じ（test_guide_shown_with_slots の基準画像と同じ並び）。
+    """
+    slots = (slot(BAR, y=-150), slot(NOT_SEQUENTIAL))
+    images = aviutl2.render_cases(
+        {
+            "separate": case(base(10, guide="常に"), *slots),
+            "merged": case(base(10, guide="常に", separate=False), *slots),
+        },
+        width=1280,
+    ).images
+
+    assert count_pixels(images["merged"], BAR_GREEN) == bar_pixels(10)
+    assert ImageChops.difference(images["separate"], images["merged"]).getbbox() is None
+
+
+def test_merged_too_large_falls_back(aviutl2: AviUtl2) -> None:
+    """RM-F24: まとめた画像が仮想バッファの上限（1辺 16384）を超えるときは、個別オブジェクトで描き、案内する。
+
+    数字（幅 160）を余白 10 で 100 個並べると、幅は 18000 になる。
+    """
+    slots = (repeat_slot(NUMBER, margin=10, align="中央揃え"),)
+    images = aviutl2.render_cases(
+        {
+            "separate": case(base(3, 100, guide="表示しない"), *slots),
+            "merged": case(base(3, 100, guide="表示しない", separate=False), *slots),
+            "guided": case(base(3, 100, guide="常に", separate=False), *slots),
+        },
+        width=1280,
+    ).images
+
+    assert images["separate"].getbbox() is not None
+    assert ImageChops.difference(images["separate"], images["merged"]).getbbox() is None
+    assert ImageChops.difference(images["separate"], images["guided"]).getbbox() is not None, (
+        "案内が出ていない"
+    )
 
 
 # ---- ファイル名の変更 ----
